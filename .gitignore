@@ -1,0 +1,26 @@
+# Python Caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual Environment
+venv/
+.venv/
+env/
+
+# Large Model Weights
+*.pt
+*.onnx
+
+# Large Media Files (Too big for GitHub)
+input_video.mp4
+output_reid.avi
+output_reid.mp4
+
+# Temporary Results
+reid_results.json
+
+# IDE Settings
+.vscode/
+.idea/

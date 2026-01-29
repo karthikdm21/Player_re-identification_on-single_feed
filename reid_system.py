@@ -6,8 +6,8 @@ from tqdm import tqdm
 from ultralytics import YOLO
 from track import Track
 from utils import (
-    extract_color_histogram, calculate_similarity,
-    calculate_iou, get_exit_position
+    extract_color_histogram, extract_jersey_features,
+    calculate_similarity, calculate_iou, get_exit_position
 )
 from config import *
 
@@ -33,65 +33,101 @@ class PlayerReIDSystem:
                 track.last_seen = self.frame_count
             return
 
-        detection_features = []
-        for bbox, conf in detections:
-            color_hist = extract_color_histogram(image, bbox)
-            detection_features.append((bbox, conf, color_hist))
-
-        active_tracks = [t for t in self.tracks.values()
-                         if self.frame_count - t.last_seen <= self.max_disappeared]
-
-        if not active_tracks:
-            for bbox, conf, color_hist in detection_features:
-                self.create_new_track(bbox, conf, color_hist)
-            return
-
-        cost_matrix = np.zeros((len(active_tracks), len(detection_features)))
-
-        for i, track in enumerate(active_tracks):
-            for j, (bbox, _, color_hist) in enumerate(detection_features):
-                sim = calculate_similarity(track, color_hist, bbox, self.frame_width, self.frame_height)
-                cost_matrix[i, j] = 1.0 - sim
-
-        from scipy.optimize import linear_sum_assignment
-        row_ind, col_ind = linear_sum_assignment(cost_matrix)
-
+        # 1. PRE-MATCHING with IOU (Spatial Consistency)
+        # This avoids expensive feature extraction for most detections
+        active_tracks = [t for t in self.tracks.values() if self.frame_count - t.last_seen <= 1]
+        
         matched_tracks = set()
         matched_dets = set()
+        
+        # Simple IOU matching for high-confidence spatial overlaps
+        if active_tracks:
+            iou_matrix = np.zeros((len(active_tracks), len(detections)))
+            for i, track in enumerate(active_tracks):
+                # Use predicted bbox for more accurate IOU matching if moving
+                predicted_bbox = track.predict()
+                for j, (bbox, _) in enumerate(detections):
+                    iou_matrix[i, j] = calculate_iou(predicted_bbox, bbox)
+            
+            from scipy.optimize import linear_sum_assignment
+            rows, cols = linear_sum_assignment(1.0 - iou_matrix)
+            
+            for row, col in zip(rows, cols):
+                if iou_matrix[row, col] > 0.4: # Slightly lower threshold since we use prediction
+                    track = active_tracks[row]
+                    bbox, conf = detections[col]
+                    track.update(bbox) # Update bbox and velocity
+                    track.last_seen = self.frame_count
+                    track.confidence = conf
+                    track.frame_count += 1
+                    matched_tracks.add(track.id)
+                    matched_dets.add(col)
 
-        for row, col in zip(row_ind, col_ind):
-            if cost_matrix[row, col] < (1.0 - REID_THRESHOLD):
-                track = active_tracks[row]
-                bbox, conf, color_hist = detection_features[col]
-                track.bbox = bbox
-                track.color_hist = color_hist
-                track.last_seen = self.frame_count
-                track.confidence = conf
-                track.frame_count += 1
-                track.exit_position = None
+        # 2. RE-IDENTIFICATION for remaining detections
+        remaining_dets = [j for j in range(len(detections)) if j not in matched_dets]
+        if not remaining_dets:
+            return
 
-                if track.frame_count >= self.stabilization_frames and not track.stabilized:
-                    track.stabilized = True
+        # Only extract features for detections that aren't matched by IOU
+        detection_features = []
+        for j in remaining_dets:
+            bbox, conf = detections[j]
+            color_hist = extract_color_histogram(image, bbox)
+            jersey_hist, jersey_pattern = extract_jersey_features(image, bbox)
+            detection_features.append((bbox, conf, color_hist, jersey_hist, jersey_pattern, j))
 
-                matched_tracks.add(track.id)
-                matched_dets.add(col)
+        # Consider lost tracks for Re-ID
+        candidate_tracks = [t for t in self.tracks.values() 
+                          if t.id not in matched_tracks and 
+                          self.frame_count - t.last_seen <= self.max_disappeared]
 
-        for j, (bbox, conf, color_hist) in enumerate(detection_features):
+        if candidate_tracks and detection_features:
+            cost_matrix = np.zeros((len(candidate_tracks), len(detection_features)))
+            for i, track in enumerate(candidate_tracks):
+                for k, (bbox, _, color_hist, jersey_hist, jersey_pattern, _) in enumerate(detection_features):
+                    sim = calculate_similarity(track, color_hist, jersey_hist, jersey_pattern, bbox, self.frame_width, self.frame_height)
+                    cost_matrix[i, k] = 1.0 - sim
+
+            from scipy.optimize import linear_sum_assignment
+            row_ind, col_ind = linear_sum_assignment(cost_matrix)
+
+            for row, col in zip(row_ind, col_ind):
+                if cost_matrix[row, col] < (1.0 - REID_THRESHOLD):
+                    track = candidate_tracks[row]
+                    bbox, conf, color_hist, jersey_hist, jersey_pattern, det_idx = detection_features[col]
+                    track.update(bbox) # Update bbox and velocity
+                    track.color_hist = color_hist
+                    track.jersey_signature = jersey_pattern
+                    track.last_seen = self.frame_count
+                    track.confidence = conf
+                    track.frame_count += 1
+                    track.exit_position = None
+                    if track.frame_count >= self.stabilization_frames and not track.stabilized:
+                        track.stabilized = True
+                    matched_tracks.add(track.id)
+                    matched_dets.add(det_idx)
+
+        # 3. CREATE NEW TRACKS for leftover detections
+        for j, (bbox, conf) in enumerate(detections):
             if j not in matched_dets:
-                self.create_new_track(bbox, conf, color_hist)
+                color_hist = extract_color_histogram(image, bbox)
+                jersey_hist, jersey_pattern = extract_jersey_features(image, bbox)
+                self.create_new_track(bbox, conf, color_hist, jersey_hist, jersey_pattern)
 
+        # Update exit positions for tracks not seen in current frame
         for track in self.tracks.values():
             if self.frame_count - track.last_seen == 1 and track.exit_position is None:
                 track.exit_position = get_exit_position(track.bbox, self.frame_width, self.frame_height)
 
-    def create_new_track(self, bbox, conf, color_hist):
+    def create_new_track(self, bbox, conf, color_hist, jersey_hist, jersey_pattern):
         new_track = Track(
             id=self.next_id,
             bbox=bbox,
             color_hist=color_hist,
             last_seen=self.frame_count,
             confidence=conf,
-            frame_count=1
+            frame_count=1,
+            jersey_signature=jersey_pattern
         )
         self.tracks[self.next_id] = new_track
         self.next_id += 1
@@ -110,7 +146,8 @@ class PlayerReIDSystem:
 
     def process_frame(self, frame):
         self.frame_height, self.frame_width = frame.shape[:2]
-        results = self.model(frame, conf=self.conf_threshold, classes=[0])
+        # Optimized inference: reduction in resolution (imgsz=320) for speed
+        results = self.model(frame, conf=self.conf_threshold, classes=[0], imgsz=320, verbose=False)
         detections = []
 
         if len(results) > 0 and results[0].boxes is not None:
@@ -143,7 +180,8 @@ class PlayerReIDSystem:
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
         if output_path:
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            # Using XVID and .avi is the most reliable combination for Windows/OpenCV
+            fourcc = cv2.VideoWriter_fourcc(*'XVID')
             out = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
 
         start_time = time.time()
@@ -156,7 +194,16 @@ class PlayerReIDSystem:
                     break
 
                 t1 = time.time()
-                active_tracks = self.process_frame(frame)
+                # Frame skipping logic to reach 30+ FPS target
+                # Every 3rd frame we run full detection/features
+                if self.frame_count % 3 == 0:
+                    active_tracks = self.process_frame(frame)
+                else:
+                    # Prediction for skipped frames
+                    active_tracks = self.get_stabilized_tracks()
+                    for track in active_tracks.values():
+                        track.bbox = track.predict() # Smooth movement during skip
+                    self.frame_count += 1
                 t2 = time.time()
 
                 display = frame.copy()

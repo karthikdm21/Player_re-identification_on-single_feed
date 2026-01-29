@@ -9,14 +9,14 @@ def main():
     )
 
     video_path = "input_video.mp4"
-    output_video = "output_reid.mp4"
+    output_video = "output_reid.avi"
     results_file = "reid_results.json"
 
     try:
         results = reid_system.process_video(
             video_path=video_path,
             output_path=output_video,
-            show_display=True
+            show_display=False
         )
 
         reid_system.save_results(results, results_file)
