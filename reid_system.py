@@ -33,18 +33,14 @@ class PlayerReIDSystem:
                 track.last_seen = self.frame_count
             return
 
-        # 1. PRE-MATCHING with IOU (Spatial Consistency)
-        # This avoids expensive feature extraction for most detections
         active_tracks = [t for t in self.tracks.values() if self.frame_count - t.last_seen <= 1]
         
         matched_tracks = set()
         matched_dets = set()
         
-        # Simple IOU matching for high-confidence spatial overlaps
         if active_tracks:
             iou_matrix = np.zeros((len(active_tracks), len(detections)))
             for i, track in enumerate(active_tracks):
-                # Use predicted bbox for more accurate IOU matching if moving
                 predicted_bbox = track.predict()
                 for j, (bbox, _) in enumerate(detections):
                     iou_matrix[i, j] = calculate_iou(predicted_bbox, bbox)
@@ -53,22 +49,20 @@ class PlayerReIDSystem:
             rows, cols = linear_sum_assignment(1.0 - iou_matrix)
             
             for row, col in zip(rows, cols):
-                if iou_matrix[row, col] > 0.4: # Slightly lower threshold since we use prediction
+                if iou_matrix[row, col] > 0.4:
                     track = active_tracks[row]
                     bbox, conf = detections[col]
-                    track.update(bbox) # Update bbox and velocity
+                    track.update(bbox)
                     track.last_seen = self.frame_count
                     track.confidence = conf
                     track.frame_count += 1
                     matched_tracks.add(track.id)
                     matched_dets.add(col)
 
-        # 2. RE-IDENTIFICATION for remaining detections
         remaining_dets = [j for j in range(len(detections)) if j not in matched_dets]
         if not remaining_dets:
             return
 
-        # Only extract features for detections that aren't matched by IOU
         detection_features = []
         for j in remaining_dets:
             bbox, conf = detections[j]
@@ -76,7 +70,6 @@ class PlayerReIDSystem:
             jersey_hist, jersey_pattern = extract_jersey_features(image, bbox)
             detection_features.append((bbox, conf, color_hist, jersey_hist, jersey_pattern, j))
 
-        # Consider lost tracks for Re-ID
         candidate_tracks = [t for t in self.tracks.values() 
                           if t.id not in matched_tracks and 
                           self.frame_count - t.last_seen <= self.max_disappeared]
@@ -95,7 +88,7 @@ class PlayerReIDSystem:
                 if cost_matrix[row, col] < (1.0 - REID_THRESHOLD):
                     track = candidate_tracks[row]
                     bbox, conf, color_hist, jersey_hist, jersey_pattern, det_idx = detection_features[col]
-                    track.update(bbox) # Update bbox and velocity
+                    track.update(bbox)
                     track.color_hist = color_hist
                     track.jersey_signature = jersey_pattern
                     track.last_seen = self.frame_count
@@ -107,14 +100,12 @@ class PlayerReIDSystem:
                     matched_tracks.add(track.id)
                     matched_dets.add(det_idx)
 
-        # 3. CREATE NEW TRACKS for leftover detections
         for j, (bbox, conf) in enumerate(detections):
             if j not in matched_dets:
                 color_hist = extract_color_histogram(image, bbox)
                 jersey_hist, jersey_pattern = extract_jersey_features(image, bbox)
                 self.create_new_track(bbox, conf, color_hist, jersey_hist, jersey_pattern)
 
-        # Update exit positions for tracks not seen in current frame
         for track in self.tracks.values():
             if self.frame_count - track.last_seen == 1 and track.exit_position is None:
                 track.exit_position = get_exit_position(track.bbox, self.frame_width, self.frame_height)
@@ -146,7 +137,6 @@ class PlayerReIDSystem:
 
     def process_frame(self, frame):
         self.frame_height, self.frame_width = frame.shape[:2]
-        # Optimized inference: reduction in resolution (imgsz=320) for speed
         results = self.model(frame, conf=self.conf_threshold, classes=[0], imgsz=320, verbose=False)
         detections = []
 
@@ -180,7 +170,6 @@ class PlayerReIDSystem:
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
         if output_path:
-            # Using XVID and .avi is the most reliable combination for Windows/OpenCV
             fourcc = cv2.VideoWriter_fourcc(*'XVID')
             out = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
 
@@ -194,15 +183,12 @@ class PlayerReIDSystem:
                     break
 
                 t1 = time.time()
-                # Frame skipping logic to reach 30+ FPS target
-                # Every 3rd frame we run full detection/features
                 if self.frame_count % 3 == 0:
                     active_tracks = self.process_frame(frame)
                 else:
-                    # Prediction for skipped frames
                     active_tracks = self.get_stabilized_tracks()
                     for track in active_tracks.values():
-                        track.bbox = track.predict() # Smooth movement during skip
+                        track.bbox = track.predict()
                     self.frame_count += 1
                 t2 = time.time()
 
