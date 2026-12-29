@@ -1,37 +1,41 @@
-from reid_system import PlayerReIDSystem
+import argparse
+from pathlib import Path
 
-def main():
-    reid_system = PlayerReIDSystem(
-        model_path='yolov8n.pt',
-        conf_threshold=0.5,
-        max_disappeared=30,
-        stabilization_frames=3
-    )
 
-    video_path = "input_video.mp4"
-    output_video = "output_reid.avi"
-    results_file = "reid_results.json"
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Track players in a single sports video.")
+    parser.add_argument("--input", type=Path, default=Path("data/input_video.mp4"))
+    parser.add_argument("--weights", type=Path, default=Path("models/yolov8n.pt"),
+                        help="local, trusted YOLOv8n person-detection weights")
+    parser.add_argument("--output-dir", type=Path, default=Path("outputs"))
+    parser.add_argument("--stride", type=int, default=3, help="run detection every N frames (1-30)")
+    parser.add_argument("--show", action="store_true", help="preview the video; Q stops early")
+    parser.add_argument("--overwrite", action="store_true", help="replace an existing result")
+    args = parser.parse_args(argv)
+    if not args.input.is_file():
+        parser.error(f"Input video not found: {args.input}")
+    if not args.weights.is_file():
+        parser.error(f"Model not found: {args.weights}. See the setup steps in README.md.")
+    if not 1 <= args.stride <= 30:
+        parser.error("--stride must be between 1 and 30")
+
+    from ultralytics import YOLO
+    from player_reid.video import detect_people, track_video
 
     try:
-        results = reid_system.process_video(
-            video_path=video_path,
-            output_path=output_video,
-            show_display=False
-        )
+        model = YOLO(str(args.weights))
+        result = track_video(args.input, args.output_dir,
+                             lambda frame: detect_people(model, frame),
+                             args.stride, args.show, args.overwrite)
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.exit(1, f"Tracking failed: {exc}\n")
 
-        reid_system.save_results(results, results_file)
+    info, tracking = result["video_info"], result["tracking_stats"]
+    print(f"{info['frames_processed']} frames | {tracking['total_ids_created']} track IDs | "
+          f"{tracking['max_confirmed_visible']} peak confirmed tracks")
+    print(f"Video: {args.output_dir / 'tracked.mp4'}")
+    print(f"JSON:  {args.output_dir / 'tracks.json'}")
 
-        print("\n" + "="*50)
-        print("PROCESSING COMPLETE")
-        print("="*50)
-        print(f"Average FPS: {results['processing_stats']['avg_fps']:.1f}")
-        print(f"Total unique IDs: {results['tracking_stats']['total_unique_ids']}")
-        print(f"Max simultaneous tracks: {results['tracking_stats']['max_simultaneous_tracks']}")
-        print(f"Results saved to: {results_file}")
-        print(f"Output video: {output_video}")
-
-    except Exception as e:
-        print(f"Error: {e}")
 
 if __name__ == "__main__":
     main()

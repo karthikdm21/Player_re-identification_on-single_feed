@@ -1,84 +1,32 @@
-# 🧠 Player Re-Identification System using YOLOv8
+# Single-feed player tracking
 
-This project is a **real-time Player Re-Identification system** built using YOLOv8, OpenCV, and histogram-based feature matching. It tracks people (players) across video frames and assigns consistent IDs—even if they temporarily leave the frame.
+A Python tracker for sports footage from one camera. YOLOv8n detects people; motion, jersey colour and texture help associate detections with existing track IDs. The result is an annotated video and a frame-by-frame JSON file.
 
----
+## Run it
 
-## 🚀 Features
+Use Python 3.10 or 3.11. From the project folder, on Windows:
 
-- YOLOv8-based person detection (Ultralytics)
-- HSV color histogram for appearance features
-- Spatial consistency check to re-identify across exits/entries
-- Track stabilization using configurable frame counts
-- Hungarian Algorithm for optimal matching
-- JSON results + output video with visualized IDs
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py --input "path/to/match.mp4" --weights "path/to/yolov8n.pt"
+```
 
----
+Supply a video you have permission to use and **trusted** [YOLOv8n weights from Ultralytics](https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n.pt). The code does not require an API key. If you place those files in `data/input_video.mp4` and `models/yolov8n.pt`, you can run `python main.py` without arguments from an activated environment. On macOS or Linux, use `.venv/bin/python` instead.
 
-## 📁 Project Structure <br> 
-player_reid/ <br>
-├── main.py # Entry point to run the system<br>
-├── reid_system.py # Main logic for detection, tracking, ID assignment<br>
-├── track.py # Track class to manage individual player states<br>
-├── utils.py # Utility functions (IOU, histogram, similarity)<br>
-├── config.py # Configurable constants (thresholds, weights)<br>
-├── requirements.txt # Python dependencies<br>
-├── input_video.mp4 # [Your video here]<br>
-└── output_reid.mp4 # [Auto-generated output]<br>
+## Outputs
 
+- `outputs/tracked.mp4`: silent video with boxes and track IDs.
+- `outputs/tracks.json`: input dimensions, observed frame rate, processing time, track counts and boxes in pixel coordinates `[left, top, right, bottom]`. Frame numbers start at zero. A null detection count means the detector did not run on that frame.
 
+Use `--output-dir` for a separate run, or `--overwrite` to replace a previous result. Add `--show` for a preview (press **Q** to stop). The default detector interval is three frames; `--stride 1` runs detection on every frame.
 
+On a local 1280x720, 25 fps match clip, all 375 input frames were present in both outputs. The run created 12 track IDs with up to 7 confirmed tracks visible at once. These are tracker counts, not an identity accuracy score.
 
+## Source
 
-## ⚙️ Setup Instructions
+`main.py` is the command-line entry point. `player_reid/` contains the tracking, feature extraction and video code. See [how matching works](docs/tracking.md) for thresholds, ID lifetime and limitations. Videos, weights and generated outputs are local files, not part of the source checkout.
 
-Follow these steps to set up and run the system in your local machine.
-
-### 1️⃣ Clone the Repository
-
-2. For environment creation
-python -m venv venv
-venv\Scripts\activate
-
-3. Install Dependencies
-pip install --upgrade pip
-pip install -r requirements.txt
-
-
-
- 5.  Running the Code
-Place your input video inside the project directory and rename it to input_video.mp4 (or change it in main.py).
-
-Run the following command: python main.py
-
-
-
-4.  The program will:
-
-Detect and track players in the video
-
-Display bounding boxes with unique IDs
-
-Generate output_reid.mp4 and reid_results.json after completion
-
-Press Q to exit early during video playback.
-
-
-
-💡 Notes
-Default model used: yolov8n.pt (automatically downloaded on first run).
-
-If you face issues with video playback, try running with show_display=False in main.py.
-
-Works on both CPU and GPU (GPU recommended for performance).
-
-
-🤝 Contributing
-Pull requests are welcome! If you’d like to suggest improvements or new features, feel free to open an issue.
-
-
-
-
-
-
-
+```shell
+python -m unittest discover -s tests -v
+```
